@@ -13,7 +13,8 @@ import numpy as np
 
 from . import rot
 from .config import Config
-from .hands import GRAB, GRAB_ON, OPEN, PINCH, POINT, THUMB, VSIGN, HandObs, observe, turn
+from .hands import (FOCAL, GRAB, GRAB_ON, OPEN, PINCH, POINT, THUMB, VSIGN, HandObs, observe,
+                    turn)
 
 IDLE, HOLD, HOLD2, EXPLODE, PART, SPIN, AIM = (
     "idle", "hold", "hold2", "explode", "part", "spin", "aim")
@@ -189,6 +190,7 @@ class Track:
 class GestureEngine:
     def __init__(self, cfg: Config):
         self.cfg = cfg
+        self.aspect = 4 / 3         # picture width / height; observe() sets the real value
         self.reset()
 
     def reset(self):
@@ -219,6 +221,7 @@ class GestureEngine:
         return k.raw, k.grab_on
 
     def observe(self, image, world, width, height) -> HandObs:
+        self.aspect = width / height
         return observe(image, world, width, height, self._context)
 
     def _track(self, hands: List[HandObs], t: float):
@@ -299,14 +302,13 @@ class GestureEngine:
             self._follow(cmd, self._ref, now, dt, t)
         self._ref = now
 
-    @staticmethod
-    def _pose(grabs):
+    def _pose(self, grabs):
         """(centre x, y, log of the size value, hand turns, bar)"""
         if len(grabs) == 1:
             k = grabs[0]
             return k.x, k.y, -math.log(k.depth), (k.turn.q,), None
         a, b = sorted(grabs, key=lambda k: k.x)
-        f = 1 / (0.9 * 4 / 3)                   # metres per (image height x metre of depth)
+        f = 1 / (FOCAL * self.aspect)           # metres per (image height x metre of depth)
         bar = np.array([b.x * b.depth * f - a.x * a.depth * f,
                         b.y * b.depth * f - a.y * a.depth * f, b.depth - a.depth])
         return ((a.x + b.x) / 2, (a.y + b.y) / 2,
@@ -352,7 +354,7 @@ class GestureEngine:
     # -- parts -------------------------------------------------------------
     def _view_position(self, p):
         """Camera position -> view position 0..1. The middle 75 % of the picture is enough."""
-        u = 0.5 + p[0] / (4 / 3) / 0.75
+        u = 0.5 + p[0] / self.aspect / 0.75
         v = 0.5 + p[1] / 0.75
         return max(0.0, min(1.0, u)), max(0.0, min(1.0, v))
 

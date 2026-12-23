@@ -10,9 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from companion import rot
 from companion.config import Config
 from companion.explode_math import offsets
-from companion.gestures import (AIM, EXPLODE, HOLD, HOLD2, IDLE, PART, SPIN, Command,
+from companion.gestures import (EXPLODE, HOLD, HOLD2, IDLE, PART, SPIN, Command,
                                 GestureEngine)
-from companion.hands import GRAB, OPEN, PINCH, POINT, THUMB, VSIGN, HandObs
+from companion.hands import FOCAL, GRAB, OPEN, PINCH, POINT, THUMB, VSIGN, HandObs
 
 FPS = 30
 PALM = np.array([[0, -5, 0], [2.5, -3, 1], [3, 4, 0], [1, 4.5, 0], [-1, 4, 0], [-3, 3, 0.5]]) / 100
@@ -67,6 +67,12 @@ class Sim:
 
     def degrees(self):
         return [math.degrees(v) for v in rot.to_rotvec(self.total.turn)]
+
+
+def see(engine, width, height):
+    """The engine gets one hand from a picture of this size, as from the camera thread."""
+    image = np.random.default_rng(3).uniform(.4, .6, (21, 3))
+    engine.observe(image, image / 5, width, height)
 
 
 def held(**kw):
@@ -169,6 +175,33 @@ def test_two_hands_turn_like_a_handle_bar():
     s = Sim().play(.2, *two(OPEN, .3)).play(.3, *two(GRAB, .3))
     s.play(.6, *two(GRAB, .3, turn=(30, 0, 0))).play(.3, *two(GRAB, .3, turn=(30, 0, 0)))
     assert s.degrees()[0] == pytest.approx(45, abs=6)
+
+
+@pytest.mark.parametrize("width,height", [(640, 480), (640, 360), (640, 640)])
+def test_handle_bar_is_correct_for_each_picture_format(width, height):
+    """A real 22 cm bar turns 35 degrees about the vertical axis in front of the camera."""
+    def bar(shape, degrees):
+        a, k = math.radians(degrees), FOCAL * width / height    # image heights = k * X / Z
+        x, z = .11 * math.cos(a), .11 * math.sin(a)
+        return (pose(shape, -k * x / (.55 + z), 0, .55 + z), pose(shape, k * x / (.55 - z), 0, .55 - z))
+    s = Sim()
+    see(s.engine, width, height)
+    s.play(.2, *bar(OPEN, 0)).play(.3, *bar(GRAB, 0))
+    for degrees in range(5, 36, 5):
+        s.play(.1, *bar(GRAB, degrees))
+    s.play(.3, *bar(GRAB, 35))
+    v = s.degrees()
+    assert v[1] == pytest.approx(35, abs=3) and abs(v[0]) + abs(v[2]) < 1
+    assert s.total.zoom == pytest.approx(1, abs=.03)
+
+
+@pytest.mark.parametrize("width,height", [(640, 480), (640, 360), (640, 640)])
+def test_view_position_uses_the_same_share_of_each_picture(width, height):
+    e = GestureEngine(Config())
+    see(e, width, height)
+    edge = .375 * width / height                    # the middle 75 % of the picture width
+    assert e._view_position((edge, .375)) == pytest.approx((1, 1))
+    assert e._view_position((-edge / 2, 0)) == pytest.approx((.25, .5))
 
 
 def test_second_hand_joins_and_leaves_without_a_jump():

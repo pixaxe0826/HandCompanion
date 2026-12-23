@@ -4,7 +4,7 @@
 
 | 파일 | 용도 |
 |---|---|
-| `eval_motion.py one` / `two` | 정답을 아는 3D 손 영상(15 fps)으로 추종 정확도를 측정 |
+| `eval_motion.py one` / `two` | 정답을 아는 3D 손 영상(15 fps)으로 추종 정확도를 측정. 끝에 `wide`를 붙이면 16:9로 잘라 측정 |
 | `data/one`, `data/two` | 한 손 209장, 양손 109장. `*_gt.json`이 정답 자세 |
 | `data/gesture_run.mp4` | 모든 주요 동작이 순서대로 나오는 카메라 대용 영상. `python -m companion --video 경로` |
 | `data/keypoint.csv` | 실측 손 4,787개. `python tests/check_shapes.py 경로` |
