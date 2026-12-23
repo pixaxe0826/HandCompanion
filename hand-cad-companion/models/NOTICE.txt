@@ -1,0 +1,7 @@
+hand_landmarker.task
+--------------------
+This bundle contains two unmodified files from the official Google MediaPipe
+package on PyPI (mediapipe 0.10.21, Apache License 2.0):
+  hand_detector.tflite            <- mediapipe/modules/palm_detection/palm_detection_full.tflite
+  hand_landmarks_detector.tflite  <- mediapipe/modules/hand_landmark/hand_landmark_full.tflite
+License text: https://www.apache.org/licenses/LICENSE-2.0

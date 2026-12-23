@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+id = "hand_cad_companion"
+version = "2.0.0"
+name = "Hand CAD Companion Link"
+tagline = "Move the 3D view and explode parts with hand gestures"
+maintainer = "Hand CAD Companion"
+type = "add-on"
+tags = ["3D View"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+network = "Receive gestures from the companion app on this computer"
