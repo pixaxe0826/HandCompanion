@@ -1,4 +1,4 @@
-"""Makes hand_companion_blender.zip from the add-on source and the shared explode math."""
+"""Makes hand_companion_blender.zip from the add-on source and the shared math files."""
 import zipfile
 from pathlib import Path
 
@@ -10,5 +10,6 @@ with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as z:
     for f in sorted(SRC.iterdir()):
         if f.is_file():
             z.write(f, "hand_companion/" + f.name)
-    z.write(ROOT / "companion" / "explode_math.py", "hand_companion/explode_math.py")
+    for name in ("explode_math.py", "link_graph.py", "link_solver.py"):
+        z.write(ROOT / "companion" / name, "hand_companion/" + name)
 print(OUT)

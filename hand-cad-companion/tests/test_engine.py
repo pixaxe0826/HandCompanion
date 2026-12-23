@@ -247,6 +247,60 @@ def test_signs_work_one_time(shape, field):
     assert sum(bool(getattr(c, field)) for c in s.steps) == 1
 
 
+def test_one_hand_carries_a_part_under_the_cursor():
+    s = held()
+    grabs = [c.grab for c in s.steps if c.grab]
+    assert grabs == [(.5, .5)]
+    s.play(.6, pose(GRAB, .3, .15)).play(.4, pose(GRAB, .3, .15))
+    where = s.engine._view_position((.3, .15))
+    assert s.total.carry[:2] == pytest.approx(where, abs=.01) and not s.total.turning
+    s.play(.6, pose(GRAB)).play(.5, pose(GRAB))         # back: no drift, unlike the view motion
+    assert s.total.carry == pytest.approx((.5, .5, 0), abs=.01)
+    s.play(.3, pose(OPEN))
+    assert [c.release for c in s.steps if c.release] == ["open"]
+
+
+def test_a_wrist_turn_is_a_turn_of_the_part():
+    s = held().play(.6, pose(GRAB, turn=(0, 0, 40)))
+    assert s.total.turning
+    s.play(.4, pose(GRAB, turn=(0, 0, 40)))
+    assert math.degrees(rot.angle(s.total.carry_turn)) == pytest.approx(60, abs=4)
+    s.play(.6, pose(GRAB, .3, turn=(0, 0, 40)))
+    assert not s.total.turning
+
+
+def test_second_hand_releases_the_part_and_two_hands_never_take_one():
+    s = held()
+    s.last = (pose(GRAB), pose(OPEN, .3))
+    s.play(.2, pose(GRAB), pose(OPEN, .3)).play(.3, pose(GRAB), pose(GRAB, .3))
+    assert [c.release for c in s.steps if c.release] == ["two"]
+    s.steps.clear()
+    s.play(.6, pose(GRAB), pose(OPEN, .3))              # one hand stays: it holds the model
+    assert not any(c.grab or c.carry for c in s.steps)
+    s = Sim().play(.2, *two(OPEN, .2)).play(.4, *two(GRAB, .2))
+    assert s.total.grab is None
+
+
+def test_part_mode_can_be_off_and_a_held_part_is_not_thrown():
+    s = Sim()
+    s.engine.cfg.grab_parts = False
+    s.play(.2, pose(OPEN)).play(.5, pose(GRAB)).play(.3, pose(OPEN))
+    assert s.total.grab is None and s.total.carry is None and not s.total.release
+    s = held()
+    s.engine.part_held = True
+    s.play(.3, pose(GRAB, turn=(0, 45, 0))).play(.4, pose(OPEN, turn=(0, 50, 0)))
+    assert SPIN not in s.modes
+
+
+def test_merged_commands_keep_the_last_hand_position():
+    a = Command(grab=(.1, .1), carry=(.2, .2, 0), carry_turn=rot.IDENTITY)
+    a.merge(Command(carry=(.3, .3, 0), carry_turn=rot.IDENTITY, turning=True))
+    a.merge(Command(release="open"))
+    assert a.carry == (.3, .3, 0) and a.turning and a.release == "open"
+    a.merge(Command(grab=(.5, .5)))
+    assert a.grab == (.5, .5) and a.carry is None and not a.release
+
+
 def test_clap_assembles():
     s = Sim().play(.4, *two(OPEN, .4)).play(.3, *two(OPEN, .1))
     assert sum(c.collapse for c in s.steps) == 1

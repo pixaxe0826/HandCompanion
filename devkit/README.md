@@ -13,4 +13,4 @@
 | `blender_headless_check.py` | 창 없이 애드온을 시험 (bpy 5.2.6) |
 
 출처: 손 모델 = npm `@webxr-input-profiles/assets` (LICENSE.md 동봉). `keypoint.csv` = github.com/kinivi/hand-gesture-recognition-mediapipe (Apache-2.0).
-`gesture_run.mp4`의 뒷부분은 github.com/hukenovs/hagrid 의 손 사진을 사용합니다. 공개 배포 전에 그 저장소의 라이선스를 확인하십시오.
+`gesture_run.mp4`의 뒷부분은 [HaGRID](https://github.com/hukenovs/hagrid) (Alexander Kapitanov 외)의 손 사진을 사용합니다. 사진을 자르고, 배경을 합치고, 좌우를 바꾸고, 영상으로 만들었습니다. 원본은 보증 없이 [HaGRID 라이선스](https://github.com/hukenovs/hagrid/blob/master/license/en_us.pdf)(CC BY-SA 4.0의 변형)로 제공됩니다. 이 영상도 같은 라이선스로 배포합니다.

@@ -31,6 +31,32 @@ def foreground_program():
         kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
+def client_rect(hwnd):
+    """(x, y, width, height) of the inside of a window on the screen, or None."""
+    if not WINDOWS or not hwnd:
+        return None
+    from ctypes import wintypes
+    user, handle = ctypes.windll.user32, wintypes.HWND(hwnd)
+    rect, corner = wintypes.RECT(), wintypes.POINT(0, 0)
+    if not user.IsWindowVisible(handle) or not user.GetClientRect(handle, ctypes.byref(rect)) \
+            or not user.ClientToScreen(handle, ctypes.byref(corner)):
+        return None
+    if corner.x < -30000 or rect.right <= 0 or rect.bottom <= 0:       # the program is minimized
+        return None
+    return corner.x, corner.y, rect.right, rect.bottom
+
+
+def let_clicks_through(hwnd):
+    """Mouse input goes to the window below, and this window never takes the focus."""
+    if not WINDOWS:
+        return
+    from ctypes import wintypes
+    user, handle = ctypes.windll.user32, wintypes.HWND(hwnd)
+    style = user.GetWindowLongW(handle, -20)            # GWL_EXSTYLE
+    # LAYERED, TRANSPARENT, TOOLWINDOW, NOACTIVATE
+    user.SetWindowLongW(handle, -20, ctypes.c_long(style | 0x80000 | 0x20 | 0x80 | 0x08000000))
+
+
 def seconds_since_input() -> float:
     if not WINDOWS:
         return 1e9

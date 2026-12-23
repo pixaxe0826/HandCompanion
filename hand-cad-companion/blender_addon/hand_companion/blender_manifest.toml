@@ -1,8 +1,8 @@
 schema_version = "1.0.0"
 id = "hand_cad_companion"
-version = "2.0.0"
+version = "2.1.0"
 name = "Hand CAD Companion Link"
-tagline = "Move the 3D view and explode parts with hand gestures"
+tagline = "Move the view, linked parts and exploded parts by hand"
 maintainer = "Hand CAD Companion"
 type = "add-on"
 tags = ["3D View"]

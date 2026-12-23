@@ -7,10 +7,10 @@ queue on the main thread, as the Blender manual requires.
 bl_info = {
     "name": "Hand CAD Companion Link",
     "author": "Hand CAD Companion",
-    "version": (2, 0, 0),
+    "version": (2, 1, 0),
     "blender": (3, 6, 0),
     "location": "3D View > Sidebar > Hand",
-    "description": "Move the 3D view and explode parts with hand gestures",
+    "description": "Move the view, linked parts and exploded parts by hand",
     "category": "3D View",
 }
 
@@ -25,12 +25,14 @@ import time
 import blf
 import bpy
 import gpu
+import numpy as np
 from bpy.app.handlers import persistent
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
-from mathutils import Euler, Quaternion, Vector
+from mathutils import Euler, Matrix, Quaternion, Vector
 
-from . import explode_math
+from . import explode_math, link_graph
+from .link_solver import HandTarget
 
 PORT = 47813
 # Position of a part = BASE + OFFSET * FACTOR + PULL, in the space of its parent.
@@ -45,7 +47,10 @@ _saved = None
 _rest = None            # view motion that the next ticks apply (smooth between camera images)
 _pivot = None           # world point that stays in place while the model turns
 _part = None            # name of the part in the fingers
-_overlay = {"hands": [], "label": "", "time": 0.0, "region": 0}
+_grip = None            # a hand holds a linked part
+_hover = {"name": "", "time": 0.0, "linked": False}
+_overlay = {"hands": [], "label": "", "linked": (), "time": 0.0,
+            "region": 0}
 _draw_handle = None
 SMOOTH = 0.35           # part of the waiting motion that one tick applies
 
@@ -232,7 +237,7 @@ def home_view(view):
     fit_view(view)
 
 
-def find_part(view, at):
+def find_part(view, at, near=0.12):
     """(object, point) under a view position. A near miss is good enough."""
     region, r3d = view[2], view[3]
     xy = (at[0] * region.width, at[1] * region.height)
@@ -252,7 +257,7 @@ def find_part(view, at):
         p = screen(view, centre)
         if p:
             d = math.hypot((p[0] - at[0]) * region.width / region.height, p[1] - at[1])
-            if d < 0.12 and (best is None or d < best[0]):
+            if d < near and (best is None or d < best[0]):
                 best = (d, o, centre)
     return (best[1], best[2]) if best else (None, None)
 
@@ -287,7 +292,7 @@ def draw_overlay():
         shader.bind()
         shader.uniform_float("color", COLORS.get(shape, COLORS["open"]))
         batch_for_shader(shader, "TRIS", {"pos": tris}).draw(shader)
-        if shape in ("pinch", "point") and _overlay["label"]:
+        if (shape in ("pinch", "point") or shape in _overlay["linked"]) and _overlay["label"]:
             blf.size(0, 13 * ui)
             blf.color(0, 1, 1, 1, 1)
             blf.position(0, x + 16 * ui, y + 10 * ui, 0)
@@ -420,6 +425,127 @@ def after_load(*_):
     collapse()
 
 
+# --------------------------------------------------------------------------- linked parts
+def find_linkage(o, point):
+    """The parts that move with this part, or None if it has no links."""
+    layer = bpy.context.view_layer
+    if layer.objects.active and layer.objects.active.mode != "OBJECT":
+        return None                                     # the user edits a mesh
+    layer.update()
+    return link_graph.build(layer.objects, o, tuple(point))
+
+
+def is_linked(o):
+    """For the label below an open hand. The answer stays valid for a second."""
+    now = time.time()
+    if _hover["name"] != o.name or now - _hover["time"] > 1:
+        _hover.update(name=o.name, time=now,
+                      linked=find_linkage(o, o.matrix_world.translation) is not None)
+    return _hover["linked"]
+
+
+def set_transform(o, location, r):
+    """Location and 3x3 rotation, both with the delta values, -> transform channels."""
+    o.location = Vector(location) - o.delta_location
+    m = Matrix(r.tolist())
+    mode = o.rotation_mode
+    if mode == "QUATERNION":
+        q = o.delta_rotation_quaternion.inverted() @ m.to_quaternion()
+        o.rotation_quaternion = -q if q.dot(o.rotation_quaternion) < 0 else q
+    elif mode == "AXIS_ANGLE":
+        axis, angle = m.to_quaternion().to_axis_angle()
+        o.rotation_axis_angle = (angle, *axis)
+    else:
+        delta = Euler(tuple(o.delta_rotation_euler), mode).to_matrix()
+        o.rotation_euler = (delta.inverted() @ m).to_euler(
+            mode, Euler(tuple(o.rotation_euler), mode))
+
+
+class Grip:
+    """A hand on a linked part. The part stays under the hand cursor as well as its links permit."""
+
+    def __init__(self, view, linkage, name, point, at):
+        self.linkage, self.name, self.point = linkage, name, Vector(point)
+        self.height = view_height(view[3], self.point)
+        self.now = self.goal = (at[0], at[1], 0.0, Quaternion())
+        self.turning = self.fresh = self.moved = False
+        self.target = HandTarget(self.hand(view), np.array(tuple(point)))
+        linkage.remember()
+
+    def hand(self, view):
+        """World position of the hand: on the view ray, at the depth of the part."""
+        region, r3d = view[2], view[3]
+        u, v, z, _ = self.now
+        push = z * self.height
+        if r3d.is_perspective:
+            push = min(push, 0.7 * -(r3d.view_matrix @ self.point).z)
+        depth = self.point + r3d.view_rotation @ Vector((0, 0, push))
+        return np.array(tuple(view3d_utils.region_2d_to_location_3d(
+            region, r3d, (u * region.width, v * region.height), depth)))
+
+    def carry(self, msg):
+        self.goal = (*msg["carry"], Quaternion(msg["carry_turn"]))
+        self.turning, self.fresh = bool(msg.get("turning")), True
+
+    def step(self, view, share):
+        if not self.fresh and self.now is self.goal:
+            return
+        rest = self.goal[3] @ self.now[3].inverted()
+        left = max(abs(a - b) for a, b in zip(self.goal[:3], self.now[:3]))
+        if share >= 1 or (left < 1e-4 and abs(rest.w) > 1 - 1e-8):
+            self.now = self.goal
+        else:
+            self.now = (*(a + (b - a) * share for a, b in zip(self.now[:3], self.goal[:3])),
+                        Quaternion().slerp(rest, share) @ self.now[3])
+        self.fresh = False
+        solver = self.linkage.solver
+        v = np.array(view[3].view_rotation.to_matrix())
+        turn = v @ np.array(self.now[3].to_matrix()) @ v.T
+        point, turn = self.target.update(self.hand(view), turn, self.turning,
+                                         solver.held_point(), solver.held_turn())
+        before = solver.held_point(), solver.held_turn()
+        solver.solve(point, turn, self.turning)
+        if np.abs(solver.held_point() - before[0]).max() > 1e-6 * solver.size or \
+                np.abs(solver.held_turn() - before[1]).max() > 1e-6:
+            self.moved = True
+            for o, location, r in self.linkage.results():
+                set_transform(o, location, r)
+
+
+def take_linked(view, at):
+    """A one-hand hold starts. Without a linked part under the hand it holds the whole model."""
+    global _grip, _rest
+    let_go(view)
+    o, point = find_part(view, at, 0.05)
+    linkage = find_linkage(o, point) if o else None
+    if linkage is None:
+        return ""
+    if exploded():
+        return "EXPLODED"
+    _grip, _rest = Grip(view, linkage, o.name, point, at), None
+    return ""
+
+
+def let_go(view):
+    global _grip
+    grip, _grip = _grip, None
+    if grip is None or view is None:
+        return
+    grip.step(view, 1.0)
+    if grip.moved:
+        window, area, region, _ = view
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            bpy.ops.ed.undo_push(message="Move Linked Part")
+
+
+@persistent
+def forget_grip(*_):
+    """Undo and file load make the object references invalid."""
+    global _grip
+    _grip = None
+    _hover["name"] = ""
+
+
 # --------------------------------------------------------------------------- main loop
 def handle(view, messages):
     global _part
@@ -439,21 +565,29 @@ def handle(view, messages):
     parts = exploded()
     if _server:
         _server.send({"factor": explode_math.effective(_raw_factor) if parts else 0.0,
-                      "parts": len(parts), "part": _part or "", "error": error})
+                      "parts": len(parts), "part": _part or (_grip.name if _grip else ""),
+                      "holding": _grip is not None, "error": error})
 
 
 def handle_view(view, msg):
     global _pivot, _part
+    error = ""
     if msg.get("hold"):
         _pivot = choose_pivot(view)
-    if any(k in msg for k in ("turn", "pan_x", "pan_y", "zoom")):
+    if msg.get("grab"):
+        error = take_linked(view, msg["grab"])
+    if _grip:                                           # the part moves, the view does not
+        if msg.get("carry"):
+            _grip.carry(msg)
+    elif any(k in msg for k in ("turn", "pan_x", "pan_y", "zoom")):
         add_motion(msg)
+    if msg.get("release"):
+        let_go(view)
     if msg.get("fit"):
         fit_view(view)
     if msg.get("home"):
         home_view(view)
-    error = ""
-    if msg.get("pick"):
+    if msg.get("pick") and not _grip:
         o, _ = find_part(view, msg["pick"])
         _part = o.name if o else None
         error = "" if o else "NO_PART"
@@ -465,12 +599,18 @@ def handle_view(view, msg):
             _pivot = point
             view[3].view_location = point
     if "hands" in msg:
-        label = _part or ""
+        label, linked = _part or "", ()
+        if _grip:
+            label, linked = _grip.name, ("grab",)
         for u, v, shape in msg["hands"]:
             if shape == "point":
                 o, _ = find_part(view, (u, v))
                 label = o.name if o else ""
-        _overlay.update(hands=msg["hands"], label=label, time=time.time(),
+            elif shape == "open" and len(msg["hands"]) == 1:
+                o, _ = find_part(view, (u, v), 0.05)
+                if o and is_linked(o):                  # a hold here takes this part
+                    label, linked = o.name, ("open",)
+        _overlay.update(hands=msg["hands"], label=label, linked=linked, time=time.time(),
                         region=view[2].as_pointer())
     return error
 
@@ -482,9 +622,19 @@ def tick():
             messages.append(_inbox.get_nowait())
         except queue.Empty:
             break
-    view = find_view() if messages or _rest is not None or _overlay["hands"] else None
+    busy = messages or _rest is not None or _overlay["hands"] or _grip
+    view = find_view() if busy else None
     if messages:
         handle(view, messages)
+    if _grip:
+        try:
+            if view and _server and _server.client:
+                _grip.step(view, SMOOTH)
+            else:                                       # the companion app stopped
+                let_go(view)
+        except Exception as e:                          # for example, the user deleted a part
+            forget_grip()
+            print("Hand CAD Companion: %s: %s" % (type(e).__name__, e))
     if view:
         apply_motion(view, SMOOTH)
         if _overlay["hands"] and time.time() - _overlay["time"] > 0.5:
@@ -521,7 +671,8 @@ class HCC_PT_panel(bpy.types.Panel):
 
 
 CLASSES = (HCC_OT_collapse, HCC_PT_panel)
-HANDLERS = (("save_pre", before_save), ("save_post", after_save), ("load_post", after_load))
+HANDLERS = (("save_pre", before_save), ("save_post", after_save), ("load_post", after_load),
+            ("undo_pre", forget_grip), ("redo_pre", forget_grip), ("load_pre", forget_grip))
 
 
 def register():
@@ -546,6 +697,7 @@ def unregister():
     if _server:
         _server.stop()
         _server = None
+    forget_grip()
     collapse()
     for name, fn in HANDLERS:
         handlers = getattr(bpy.app.handlers, name)

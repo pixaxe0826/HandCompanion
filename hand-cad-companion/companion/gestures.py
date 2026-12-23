@@ -32,6 +32,10 @@ MAX_TURN = math.radians(35) # the same, for rotation in one frame
 FLOOR = 0.2
 HIGH_MOVE, HIGH_TURN, HIGH_DEPTH = 0.12, math.radians(35), 0.25     # per second
 
+# A held part follows the turn of the wrist only while the hand turns more than it moves.
+TURN_ARM = 0.2              # image heights: a turn of 1 rad counts as a move of this length
+CARRY_TAU = 0.15
+
 SPIN_MIN, SPIN_MAX, SPIN_TAU = math.radians(70), math.radians(400), 0.9
 CLAP_NEAR, CLAP_FAR, CLAP_S = 0.33, 0.60, 0.7
 
@@ -52,6 +56,13 @@ class Command:
     pick: Optional[tuple] = None    # take the part at this view position
     part: tuple = (0.0, 0.0, 0.0)   # motion of the taken part, view heights
     drop: bool = False
+    # One hand on a linked part. The CAD program decides: if there is a linked part at the grab
+    # position, it moves that part and ignores the view motion above until the release.
+    grab: Optional[tuple] = None        # view position where a one-hand hold starts
+    carry: Optional[tuple] = None       # (view x, view y, view heights toward the viewer), absolute
+    carry_turn: Optional[tuple] = None  # hand turn since the grab, view space
+    turning: bool = False               # the hand turns more than it moves
+    release: str = ""                   # "open": the hand opened; "two": a second hand joined
 
     def is_empty(self) -> bool:
         return self == Command()
@@ -72,6 +83,11 @@ class Command:
             self.pick, self.part, self.drop = o.pick, (0.0, 0.0, 0.0), False
         self.part = tuple(a + b for a, b in zip(self.part, o.part))
         self.drop = self.drop or o.drop
+        if o.grab:
+            self.grab, self.carry, self.carry_turn, self.release = o.grab, None, None, ""
+        if o.carry:                                 # absolute values: the last one counts
+            self.carry, self.carry_turn, self.turning = o.carry, o.carry_turn, o.turning
+        self.release = o.release or self.release
 
 
 class OneEuro:
@@ -207,6 +223,8 @@ class GestureEngine:
         self._release_all = False   # both pinches must open before a one-hand pinch
         self._sign_done = False
         self._spin = None           # angular velocity, rad/s
+        self.part_held = False      # the CAD program holds a part: do not throw the model
+        self._carry = None          # [x, y, z, turn, move speed, turn speed, turning]
         self._history = deque(maxlen=12)
         self._open_dist = deque(maxlen=60)
         self._t = None
@@ -277,6 +295,7 @@ class GestureEngine:
         if not grabs:
             if len(self._hold) == 1:
                 self._throw(t)
+            self._let_go(cmd, "open")
             self._hold, self._next, self._ref = (), (), None
             return
         if [id(k) for k in grabs] != [id(k) for k in self._hold]:
@@ -291,6 +310,11 @@ class GestureEngine:
             if t - self._next_since < wait:
                 return
             cmd.hold = not self._hold
+            self._let_go(cmd, "two")
+            if cmd.hold and len(grabs) == 1 and self.cfg.grab_parts:
+                k = grabs[0]
+                cmd.grab = self._view_position((k.x, k.y))
+                self._carry = [*cmd.grab, 0.0, rot.IDENTITY, 0.0, 0.0, False]
             self._hold = grabs
             self._history.clear()
         self.mode = HOLD if len(grabs) == 1 else HOLD2
@@ -314,6 +338,24 @@ class GestureEngine:
         return ((a.x + b.x) / 2, (a.y + b.y) / 2,
                 math.log(max(float(np.linalg.norm(bar)), 0.03)), (a.turn.q, b.turn.q), bar)
 
+    def _let_go(self, cmd, why):
+        if self._carry:
+            cmd.release, self._carry = why, None
+
+    def _carry_on(self, cmd, dx, dy, dz, q, dt):
+        """The part stays under the hand cursor, so there is no fine motion here."""
+        c = self._carry
+        c[0] += dx / self.aspect / 0.75
+        c[1] += dy / 0.75
+        c[2] += dz
+        c[3] = rot.qnorm(rot.qmul(rot.scaled(q, self.cfg.turn_gain), c[3]))
+        k = 1 - math.exp(-dt / CARRY_TAU)
+        c[4] += k * (math.hypot(dx, dy) / dt - c[4])
+        c[5] += k * (rot.angle(q) * TURN_ARM / dt - c[5])
+        if max(c[4], c[5]) > 0.05:              # a hand that rests does not change the mode
+            c[6] = c[5] > c[4] * (0.7 if c[6] else 1.5)
+        cmd.carry, cmd.carry_turn, cmd.turning = tuple(c[:3]), c[3], c[6]
+
     def _follow(self, cmd, old, new, dt, t):
         c, s = self.cfg, self.cfg.sensitivity
         dx, dy = new[0] - old[0], new[1] - old[1]
@@ -323,6 +365,8 @@ class GestureEngine:
         turns = [rot.qnorm(rot.qmul(q, rot.qconj(p))) for p, q in zip(old[3], new[3])]
         if new[4] is None:
             q, gain = turns[0], c.turn_gain
+            if self._carry:
+                self._carry_on(cmd, dx, dy, old[2] - new[2], q, dt)
             ds = (new[2] - old[2]) * c.depth_gain * (-1 if c.invert_depth else 1)
             ds *= fine(new[2] - old[2], dt, HIGH_DEPTH)
         else:
@@ -339,7 +383,7 @@ class GestureEngine:
 
     def _throw(self, t):
         """The model keeps the speed from just before the fingers opened."""
-        if not self.cfg.inertia:
+        if not self.cfg.inertia or self.part_held:
             return
         steps = [(d, v) for (s, d, v) in self._history if 0.10 <= t - s <= 0.28]
         span = sum(d for d, _ in steps)

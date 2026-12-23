@@ -14,6 +14,7 @@ class Link(threading.Thread):
         self.message = ""           # for the user
         self.factor = 0.0
         self.part = ""              # name of the part in the fingers
+        self.holding = False        # a hand holds a linked part
         self.axis = "auto"
         self._pending = Command()
         self._lock = threading.Lock()

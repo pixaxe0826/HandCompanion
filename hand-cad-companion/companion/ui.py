@@ -6,6 +6,7 @@ import cv2
 from PIL import Image, ImageTk
 
 from .gestures import AIM, EXPLODE, HOLD, HOLD2, IDLE, PART, SPIN, Command
+from .overlay import HandOverlay
 from .winutil import WINDOWS, pause_hotkey
 
 BG, PANEL, LINE, TEXT, DIM = "#16191d", "#20242a", "#343a42", "#eef1f4", "#97a1ac"
@@ -17,6 +18,7 @@ SHAPE_COLORS = {"open": "#97a1ac", "grab": "#4cc2ff", "pinch": "#ff7d5c", "point
                 "v": "#c79bff", "thumb": "#6fe08a"}
 SIGNS = {"v": "화면 맞춤", "thumb": "등각 뷰", "point": "중심 이동"}
 HELP = (("모델 잡기", "공을 쥐듯 손을 오므리고 움직입니다"),
+        ("링크 부품", "부품 위에서 오므리면 링크가 따라옵니다"),
         ("양손 잡기", "벌리면 확대, 기울이면 회전합니다"),
         ("던지기", "돌리면서 손을 펴면 계속 돕니다"),
         ("부품 뽑기", "OK 모양으로 부품을 집어 당깁니다"),
@@ -65,6 +67,7 @@ class App:
         root.update_idletasks()         # start at the lower right corner
         root.geometry("+%d+%d" % (root.winfo_screenwidth() - root.winfo_reqwidth() - 24,
                                   root.winfo_screenheight() - root.winfo_reqheight() - 90))
+        self.overlay = HandOverlay(root, self.scale, SHAPE_COLORS, self.font)
         self._hotkey = False        # Tk calls are for the main thread only: _refresh reads this
         pause_hotkey(lambda: setattr(self, "_hotkey", True))
         self._refresh()
@@ -179,6 +182,10 @@ class App:
         self.inertia = tk.IntVar(value=int(self.cfg.inertia))
         self._segments(row, self.inertia, ((1, "계속 돌기"), (0, "바로 멈춤")),
                        self._settings_changed).pack(side="left", fill="x", expand=True)
+        row = line("한 손 잡기")
+        self.grab_parts = tk.IntVar(value=int(self.cfg.grab_parts))
+        self._segments(row, self.grab_parts, ((1, "링크 부품"), (0, "모델만")),
+                       self._settings_changed).pack(side="left", fill="x", expand=True)
         row = line("카메라")
         self.camera = tk.IntVar(value=self.cfg.camera)
         self._segments(row, self.camera, tuple((i, str(i)) for i in range(4)),
@@ -213,6 +220,7 @@ class App:
         self.cfg.sensitivity = round(self.sens.get(), 2)
         self.cfg.invert_depth = bool(self.depth.get())
         self.cfg.inertia = bool(self.inertia.get())
+        self.cfg.grab_parts = bool(self.grab_parts.get())
         self.sens_label.configure(text="%.1f×" % self.cfg.sensitivity)
         for link in self.links.values():
             link.axis = self.axis.get()
@@ -264,6 +272,8 @@ class App:
             picture = Image.new("RGB", size, PANEL)
         self.photo = ImageTk.PhotoImage(picture)
         self.preview.configure(image=self.photo, text=note)
+        self.overlay.update(self.links.get("solidworks") if self.vision.active == "solidworks"
+                            and not self.vision.paused else None)
         for key, (dot, text) in self.status.items():
             link = self.links[key]
             line = link.name_ko + (": 연결됨" if link.connected else "")

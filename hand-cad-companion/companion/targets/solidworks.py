@@ -10,11 +10,16 @@ API calls and their source in the SOLIDWORKS API Help:
   IComponent2.PresentationTransform              changes the display only: no mates, no geometry
   IComponent2.RemovePresentationTransform        back to the real position
   IMathUtility.CreateTransform(16 doubles)       0-8 rotation, 9-11 translation, 12 scale
+sw_grip.py moves mated components.
 """
+import time
+
 from .. import rot
 from ..explode_math import SNAP, clamp, effective, offsets
 from ..gestures import Command
+from ..winutil import client_rect
 from .base import Link
+from .sw_grip import grip_at
 
 ASSEMBLY = 2                    # swDocumentTypes_e.swDocASSEMBLY
 ISOMETRIC = 7                   # swStandardViews_e.swIsometricView
@@ -73,8 +78,11 @@ def double_array(values):
 class Session:
     """The SOLIDWORKS operations. It does not know about threads or gestures."""
 
-    def __init__(self, app: Com, cfg, make_array=double_array):
+    def __init__(self, app: Com, cfg, make_array=double_array, window_rect=client_rect):
         self.app, self.cfg, self.make_array = app, cfg, make_array
+        self.window_rect = window_rect
+        self.grip = None            # a hand holds a mated component
+        self.ending = None          # a grip that SOLIDWORKS must still end
         self.raw_factor = 0.0
         self.exploded = None        # (document, [(component, offset, base transform)])
 
@@ -86,8 +94,23 @@ class Session:
         doc, view = self.view()
         if doc is None:
             return "SOLIDWORKS에서 문서를 여십시오."
-        c, redraw = self.cfg, False
-        if view is not None:
+        c, redraw, message = self.cfg, False, ""
+        held = self.grip is not None
+        if self.ending or cmd.grab:
+            self.let_go()
+        if cmd.grab and view is not None:
+            message = self.take_part(doc, view, cmd.grab)
+        if self.grip:
+            held = True
+            if cmd.carry and view is not None:
+                try:
+                    self.grip.follow(view, cmd.carry, cmd.carry_turn, cmd.turning)
+                except RuntimeError as e:
+                    message = str(e)
+                    self.let_go()
+        if cmd.release:
+            self.let_go()
+        if view is not None and not held:       # a held part moves, the view does not
             x, y, z = rot.to_rotvec(cmd.turn)
             if x or y:
                 view.call("RotateAboutCenter", float(x * c.sw_rot_x_sign),
@@ -109,15 +132,34 @@ class Session:
             doc.call("ShowNamedView2", "", ISOMETRIC)
         if cmd.fit or cmd.home:
             doc.call("ViewZoomtofit2")
-        message = ""
         if cmd.collapse:
             self.collapse()
         elif cmd.explode:
-            message = self.explode_by(doc, cmd.explode, axis)
+            message = self.explode_by(doc, cmd.explode, axis) or message
             redraw = False          # explode_by draws
         if redraw:
             doc.call("GraphicsRedraw2")
         return message
+
+    # -- linked parts ------------------------------------------------------
+    def transform(self, values):
+        return self.app.call("GetMathUtility").call("CreateTransform", self.make_array(values))
+
+    def take_part(self, doc, view, at) -> str:
+        """Without a mated part below the hand, the hand holds the whole model."""
+        if self.exploded or doc.call("GetType") != ASSEMBLY:
+            return ""
+        rect = self.window_rect(view.call("GetViewHWnd"))
+        if not rect:
+            return ""
+        self.grip, message = grip_at(doc, view, rect[2:], at, self.transform)
+        return message
+
+    def let_go(self):
+        self.ending, self.grip = self.grip or self.ending, None
+        if self.ending:
+            self.ending.end()               # if this fails (busy), the next command tries again
+            self.ending = None
 
     # -- explode -----------------------------------------------------------
     @property
@@ -190,6 +232,14 @@ class Session:
 class SolidWorksLink(Link):
     name_ko = "SOLIDWORKS"
 
+    def __init__(self, cfg):
+        super().__init__(cfg)
+        self.cursors = (0.0, [])        # (time, hands) for overlay.py
+        self.hwnd = 0                   # window of the model view
+
+    def show(self, cursors):
+        self.cursors = (time.monotonic(), cursors)
+
     def run(self):
         try:
             import pythoncom
@@ -208,31 +258,50 @@ class SolidWorksLink(Link):
                 self.take(0)
                 self.connected, self.message = True, ""
                 self._session(session, pythoncom.com_error)
-                self.connected, self.factor = False, 0.0
+                self.connected, self.factor, self.part, self.holding = False, 0.0, "", False
         finally:
             pythoncom.CoUninitialize()
 
     def _session(self, session, com_error):
-        idle = 0.0
+        idle = expires = looked = 0.0
         while True:
             cmd = self.take(0.2)
             try:
                 if self.stopping:
-                    session.collapse()
+                    try:
+                        session.let_go()
+                    finally:
+                        session.collapse()
                     return
+                now = time.monotonic()
+                if now - self.cursors[0] < 0.4 and now - looked > 0.5:
+                    looked = now
+                    view = session.view()[1]
+                    self.hwnd = view.call("GetViewHWnd") if view else 0
                 if cmd.is_empty():
+                    if session.ending:
+                        session.let_go()
                     idle += 0.2
                     if idle > 2.0:              # check that SOLIDWORKS still runs
                         idle = 0.0
                         session.app.call("ActiveDoc")
                     continue
-                self.message = session.apply(cmd, self.axis)
+                message = session.apply(cmd, self.axis)
+                if message:                     # show it for some seconds
+                    self.message, expires = message, now + 3
+                elif now > expires:
+                    self.message = ""
                 self.factor = session.factor
+                self.holding = session.grip is not None
+                self.part = session.grip.name if self.holding else ""
             except com_error as e:
                 if self.stopping:
                     return
                 if e.hresult in BUSY:
                     self.message = "SOLIDWORKS가 다른 작업 중입니다."
+                    if cmd.release:
+                        session.ending, session.grip = session.grip or session.ending, None
+                        self.part, self.holding = "", False
                     if cmd.collapse:
                         self.post(Command(collapse=True))
                         self._stop_event.wait(0.3)

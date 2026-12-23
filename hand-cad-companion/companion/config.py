@@ -22,6 +22,7 @@ class Config:
     stretch_gain: float = 1.3       # exponent on the ratio of the distance between two hands
     explode_gain: float = 2.0       # explode factor for a distance change equal to the image height
     inertia: bool = True            # the model spins on after a throw
+    grab_parts: bool = True         # a hold on a linked part moves the linkage, not the view
     input_block_s: float = 0.6      # no new gesture starts this soon after a key or mouse input
     blender_port: int = 47813
     # SOLIDWORKS direction signs. "check_solidworks.bat" sets them.

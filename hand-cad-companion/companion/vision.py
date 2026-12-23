@@ -8,7 +8,7 @@ from typing import List, Optional
 import cv2
 import numpy as np
 
-from .gestures import IDLE, GestureEngine
+from .gestures import HOLD, IDLE, PART, Command, GestureEngine
 from .hands import HandDetector
 from .winutil import foreground_program, seconds_since_input
 
@@ -117,6 +117,8 @@ class Vision(threading.Thread):
                 self._process(detector, frame, t, fps)
         finally:
             cam.release()
+            if self.active:                         # a pause must not leave a part in the hand
+                self.links[self.active].post(Command(release="open", drop=True))
 
     def _process(self, detector, frame, t, fps):
         h, w = frame.shape[:2]
@@ -127,10 +129,17 @@ class Vision(threading.Thread):
         hands = [self.engine.observe(img, world, w, h) for img, world in detector.detect(rgb, t)]
         allow = seconds_since_input() > self.cfg.input_block_s
         cmd = self.engine.update(hands, t, allow)
-        self.active = self.pick_target()
+        before, self.active = self.active, self.pick_target()
+        if before and before != self.active:
+            self.links[before].post(Command(release="open", drop=True))
+        mode = self.engine.mode
+        self.engine.part_held = False
         if self.active:
             self.links[self.active].post(cmd)
             if hands:
                 self.links[self.active].show(self.engine.cursors())
-        self.snapshot = Snapshot(rgb, hands, self.engine.mode, self.engine.progress,
+            self.engine.part_held = self.links[self.active].holding
+            if mode == HOLD and self.engine.part_held:
+                mode = PART
+        self.snapshot = Snapshot(rgb, hands, mode, self.engine.progress,
                                  self.engine.sign or "", fps)

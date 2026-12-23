@@ -7,7 +7,8 @@ from ..gestures import Command
 from .base import Link
 
 MESSAGES = {"NEED_PARTS": "분해할 부품이 2개 이상 필요합니다. 메쉬를 부품별 오브젝트로 나누십시오.",
-            "NO_PART": "손가락 위치에 부품이 없습니다."}
+            "NO_PART": "손가락 위치에 부품이 없습니다.",
+            "EXPLODED": "링크된 부품은 조립된 상태에서만 움직입니다. 먼저 손뼉으로 조립하십시오."}
 
 
 def to_message(cmd: Command, axis: str) -> dict:
@@ -39,7 +40,7 @@ class BlenderLink(Link):
             with sock:
                 self._session(sock)
             self.connected = False
-            self.factor = 0.0
+            self.factor, self.part, self.holding = 0.0, "", False
 
     def _session(self, sock):
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -79,5 +80,6 @@ class BlenderLink(Link):
                     elif time.monotonic() > expires:
                         self.message = ""
                     self.part = s.get("part", "")
+                    self.holding = bool(s.get("holding"))
             except (OSError, ValueError):
                 return
