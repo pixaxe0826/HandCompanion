@@ -1,11 +1,11 @@
-"""Shows the hands on the SOLIDWORKS view: one small window per hand that mouse clicks go through.
+"""Shows the hands on the screen: one small window per hand that mouse clicks go through.
 
 Blender does not need this, because its add-on draws in the view.
 """
 import time
 import tkinter as tk
 
-from .winutil import WINDOWS, client_rect, let_clicks_through
+from .winutil import WINDOWS, let_clicks_through
 
 KEY = "#010203"                 # this colour is transparent
 
@@ -32,10 +32,10 @@ class HandOverlay:
         return top, c, ring, back, text
 
     def update(self, link):
-        """link: the active SOLIDWORKS link, or None."""
+        """link: the active link with cursors and area(), or None."""
         hands, rect = [], None
         if link and link.connected and time.monotonic() - link.cursors[0] < 0.4:
-            rect = client_rect(link.hwnd)
+            rect = link.area()
             hands = link.cursors[1] if rect else []
         for i, (top, c, ring, back, text) in enumerate(self.windows):
             if i >= len(hands):
@@ -43,10 +43,12 @@ class HandOverlay:
                 continue
             u, v, shape = hands[i]
             held = shape == "grab" and link.holding
+            mark = shape == "point" and not link.cad        # large, so that an agent sees it
             r = {"open": 22, "grab": 15, "pinch": 9, "point": 6}.get(shape, 18) * self.scale
+            r = 20 * self.scale if mark else r
             m, color = self.size / 2, self.colors[shape]
             c.coords(ring, m - r, m - r, m + r, m + r)
-            c.itemconfigure(ring, outline=color, fill=color if shape in ("grab", "point") else "")
+            c.itemconfigure(ring, outline=color, fill=color if shape in ("grab", "point") and not mark else "")
             c.itemconfigure(text, text=link.part if held else "")
             x0, y0, x1, y1 = c.bbox(text) if held and link.part else (4, 2, -4, -2)
             c.coords(back, x0 - 4, y0 - 2, x1 + 4, y1 + 2)

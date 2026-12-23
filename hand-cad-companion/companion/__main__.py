@@ -21,11 +21,13 @@ def main():
         except OSError:
             pass
     from .targets.blender import BlenderLink
+    from .targets.desktop import DesktopLink
     from .targets.solidworks import SolidWorksLink
     from .ui import App
     from .vision import Vision
     cfg = Config.load()
-    links = {"blender": BlenderLink(cfg), "solidworks": SolidWorksLink(cfg)}
+    links = {"blender": BlenderLink(cfg), "solidworks": SolidWorksLink(cfg),
+             "desktop": DesktopLink(cfg)}
     for link in links.values():
         link.start()
     vision = Vision(cfg, links, args.video)

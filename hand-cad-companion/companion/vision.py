@@ -39,7 +39,7 @@ def open_camera(source):
 class Vision(threading.Thread):
     def __init__(self, cfg, links, source=None):
         super().__init__(daemon=True)
-        self.cfg, self.links = cfg, links       # links: {"blender": Link, "solidworks": Link}
+        self.cfg, self.links = cfg, links       # links: name -> Link
         self.source = source
         self.engine = GestureEngine(cfg)
         self.snapshot = Snapshot()
@@ -59,9 +59,10 @@ class Vision(threading.Thread):
         focus = foreground_program()
         if focus:
             self._last_focus = focus
-        if self._last_focus and self.links[self._last_focus].connected:
+        if self._last_focus in self.links and self.links[self._last_focus].connected:
             return self._last_focus
-        return next((k for k, link in self.links.items() if link.connected), None)
+        # Not the mouse mode here: Blender or SOLIDWORKS has the focus, but it is not ready.
+        return next((k for k, link in self.links.items() if link.connected and link.cad), None)
 
     def run(self):
         detector = None
@@ -129,6 +130,10 @@ class Vision(threading.Thread):
         hands = [self.engine.observe(img, world, w, h) for img, world in detector.detect(rgb, t)]
         allow = seconds_since_input() > self.cfg.input_block_s
         cmd = self.engine.update(hands, t, allow)
+        if cmd.call:                                # the same sign in all programs
+            cmd.call = False
+            if "desktop" in self.links:
+                self.links["desktop"].post(Command(call=True))
         before, self.active = self.active, self.pick_target()
         if before and before != self.active:
             self.links[before].post(Command(release="open", drop=True))
@@ -138,8 +143,9 @@ class Vision(threading.Thread):
             self.links[self.active].post(cmd)
             if hands:
                 self.links[self.active].show(self.engine.cursors())
-            self.engine.part_held = self.links[self.active].holding
-            if mode == HOLD and self.engine.part_held:
+            link = self.links[self.active]
+            self.engine.part_held = link.holding or not link.cad        # nothing to throw
+            if mode == HOLD and link.holding:
                 mode = PART
         self.snapshot = Snapshot(rgb, hands, mode, self.engine.progress,
                                  self.engine.sign or "", fps)

@@ -23,6 +23,7 @@ CONFIRM_S = 0.07            # a new shape must stay this long
 START_S = 0.07              # time for the second hand to join
 TWO_TO_ONE_S = 0.25         # after one of two holding hands lets go
 SIGN_S = {VSIGN: 0.6, THUMB: 0.6, POINT: 0.8}
+CALL, CALL_S = "call", 0.8   # two thumbs up
 LOST_S = 0.30               # keep a hand this long after the camera loses it
 JUMP = 0.20                 # a larger step in one frame is a tracking error
 MATCH_DIST = 0.35
@@ -56,6 +57,7 @@ class Command:
     pick: Optional[tuple] = None    # take the part at this view position
     part: tuple = (0.0, 0.0, 0.0)   # motion of the taken part, view heights
     drop: bool = False
+    call: bool = False              # two thumbs up: call the assistant
     # One hand on a linked part. The CAD program decides: if there is a linked part at the grab
     # position, it moves that part and ignores the view motion above until the release.
     grab: Optional[tuple] = None        # view position where a one-hand hold starts
@@ -83,6 +85,7 @@ class Command:
             self.pick, self.part, self.drop = o.pick, (0.0, 0.0, 0.0), False
         self.part = tuple(a + b for a, b in zip(self.part, o.part))
         self.drop = self.drop or o.drop
+        self.call = self.call or o.call
         if o.grab:
             self.grab, self.carry, self.carry_turn, self.release = o.grab, None, None, ""
         if o.carry:                                 # absolute values: the last one counts
@@ -222,6 +225,7 @@ class GestureEngine:
         self._pair_ref = None
         self._release_all = False   # both pinches must open before a one-hand pinch
         self._sign_done = False
+        self._call = 0              # 1: two thumbs are up, 2: the call is done
         self._spin = None           # angular velocity, rad/s
         self.part_held = False      # the CAD program holds a part: do not throw the model
         self._carry = None          # [x, y, z, turn, move speed, turn speed, turning]
@@ -449,12 +453,26 @@ class GestureEngine:
     # -- signs -------------------------------------------------------------
     def _signs(self, cmd, t):
         self.progress, self.sign = 0.0, None
-        signs = [k for k in self.tracks if k.shape in SIGN_S and k.visible]
+        signs = [k for k in self.tracks if k.shape in SIGN_S]
+        thumbs = sum(k.shape == THUMB for k in signs)
+        if thumbs == 2:
+            self._call = self._call or 1
+            if self._call == 1 and all(k.visible for k in signs):
+                self.sign = CALL
+                self.progress = min((t - max(k.since for k in signs)) / CALL_S, 1.0)
+                if self.progress >= 1.0:
+                    self._call, cmd.call = 2, True
+            return
+        if thumbs and self._call:               # one hand goes down first: not the one-hand sign
+            return
+        self._call = 0
         busy = any(k.shape in (GRAB, PINCH) for k in self.tracks)
         if len(signs) != 1 or busy:
             self._sign_done = False
             return
         k = signs[0]
+        if not k.visible:                       # the camera lost it for a moment
+            return
         if k.shape == POINT:
             self.mode = AIM
         if self._sign_done == k.shape:

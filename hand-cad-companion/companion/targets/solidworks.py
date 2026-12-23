@@ -240,6 +240,9 @@ class SolidWorksLink(Link):
     def show(self, cursors):
         self.cursors = (time.monotonic(), cursors)
 
+    def area(self):
+        return client_rect(self.hwnd)
+
     def run(self):
         try:
             import pythoncom

@@ -6,6 +6,7 @@ from ..gestures import Command
 
 class Link(threading.Thread):
     name_ko = ""
+    cad = True                      # False: mouse and keyboard for other programs
 
     def __init__(self, cfg):
         super().__init__(daemon=True)

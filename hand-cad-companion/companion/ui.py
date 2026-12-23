@@ -15,8 +15,11 @@ COLORS = {IDLE: "#97a1ac", HOLD: "#4cc2ff", HOLD2: "#4cc2ff", SPIN: "#6fe08a",
 NAMES = {IDLE: "대기", HOLD: "잡음", HOLD2: "양손으로 잡음", SPIN: "회전 중",
          EXPLODE: "분해 · 조립", PART: "부품 잡음", AIM: "가리킴"}
 SHAPE_COLORS = {"open": "#97a1ac", "grab": "#4cc2ff", "pinch": "#ff7d5c", "point": "#ffc34d",
-                "v": "#c79bff", "thumb": "#6fe08a"}
-SIGNS = {"v": "화면 맞춤", "thumb": "등각 뷰", "point": "중심 이동"}
+                "v": "#c79bff", "thumb": "#6fe08a", "call": "#6fe08a"}
+SIGNS = {"v": "화면 맞춤", "thumb": "등각 뷰", "point": "중심 이동", "call": "Skydive 부르기"}
+DESKTOP_NAMES = {IDLE: "대기", HOLD: "스크롤", HOLD2: "확대 · 축소", EXPLODE: "확대 · 축소",
+                 PART: "누름", AIM: "가리킴"}
+DESKTOP_SIGNS = {"v": "오른쪽 클릭", "thumb": "재생 · 정지", "call": "Skydive 부르기"}
 HELP = (("모델 잡기", "공을 쥐듯 손을 오므리고 움직입니다"),
         ("링크 부품", "부품 위에서 오므리면 링크가 따라옵니다"),
         ("양손 잡기", "벌리면 확대, 기울이면 회전합니다"),
@@ -26,6 +29,15 @@ HELP = (("모델 잡기", "공을 쥐듯 손을 오므리고 움직입니다"),
         ("모두 조립", "편 손으로 손뼉을 칩니다"),
         ("맞춤 · 등각", "V 모양 · 엄지 위로"),
         ("중심 이동", "검지로 0.8초 가리킵니다"))
+DESKTOP_HELP = (("가리키기", "검지를 펴면 화면에 원이 나타납니다"),
+                ("클릭", "가리킨 뒤 엄지와 검지를 붙였다 뗍니다"),
+                ("끌기", "붙인 채로 손을 움직입니다"),
+                ("오른쪽 클릭", "가리킨 뒤 V 모양을 0.6초 유지합니다"),
+                ("스크롤", "손을 오므리고 위아래로 움직입니다"),
+                ("확대 · 축소", "두 손을 오므리고 벌리거나 모읍니다"),
+                ("재생 · 정지", "한 손 엄지를 위로 0.6초"),
+                ("Skydive 부르기", "두 손 엄지를 위로 0.8초"),
+                ("Skydive 멈추기", "편 손으로 손뼉을 칩니다"))
 BONES = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10),
          (10, 11), (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (17, 18),
          (18, 19), (19, 20), (0, 17))
@@ -114,7 +126,8 @@ class App:
         self.preview.pack(pady=(6, 8), **pad)
 
         self.target = tk.StringVar(value=self.cfg.target)
-        self._segments(body, self.target, (("auto", "자동"), ("blender", "Blender"),
+        self._segments(body, self.target, (("auto", "자동"), ("desktop", "일반"),
+                                           ("blender", "Blender"),
                                            ("solidworks", "SOLIDWORKS")),
                        self._settings_changed).pack(fill="x", **pad)
         self.status = {}
@@ -140,17 +153,19 @@ class App:
             self.pause_button = b
 
         self.panel = tk.StringVar(value="help")
-        self._segments(body, self.panel, (("help", "손동작"), ("settings", "설정"),
+        self._segments(body, self.panel, (("help", "CAD"), ("desktop", "일반"),
+                                          ("settings", "설정"),
                                           ("none", "접기")),
                        self._show_panel).pack(fill="x", pady=(8, 0), **pad)
-        self.panels = {"help": self._help_panel(body), "settings": self._settings_panel(body)}
+        self.panels = {"help": self._help_panel(body, HELP),
+                       "desktop": self._help_panel(body, DESKTOP_HELP), "settings": self._settings_panel(body)}
         self._show_panel()
         self._settings_changed(save=False)
 
-    def _help_panel(self, body):
+    def _help_panel(self, body, lines):
         table = tk.Frame(body, bg=PANEL)
-        for i, (name, how) in enumerate(HELP):
-            pady = (7 if i == 0 else 1, 7 if i == len(HELP) - 1 else 1)
+        for i, (name, how) in enumerate(lines):
+            pady = (7 if i == 0 else 1, 7 if i == len(lines) - 1 else 1)
             self._label(table, name, self.small).grid(row=i, column=0, padx=10, pady=pady)
             self._label(table, how, self.small, DIM).grid(row=i, column=1, sticky="w", pady=pady)
         return table
@@ -182,9 +197,17 @@ class App:
         self.inertia = tk.IntVar(value=int(self.cfg.inertia))
         self._segments(row, self.inertia, ((1, "계속 돌기"), (0, "바로 멈춤")),
                        self._settings_changed).pack(side="left", fill="x", expand=True)
-        row = line("한 손 잡기")
+        row = line("잡는 대상")
         self.grab_parts = tk.IntVar(value=int(self.cfg.grab_parts))
         self._segments(row, self.grab_parts, ((1, "링크 부품"), (0, "모델만")),
+                       self._settings_changed).pack(side="left", fill="x", expand=True)
+        row = line("Skydive")
+        self.with_skydive = tk.IntVar(value=int(self.cfg.with_skydive))
+        self._segments(row, self.with_skydive, ((1, "함께 사용"), (0, "안 함")),
+                       self._settings_changed).pack(side="left", fill="x", expand=True)
+        row = line("미리보기")
+        self.show_camera = tk.IntVar(value=int(self.cfg.show_camera))
+        self._segments(row, self.show_camera, ((0, "손 모양만"), (1, "카메라")),
                        self._settings_changed).pack(side="left", fill="x", expand=True)
         row = line("카메라")
         self.camera = tk.IntVar(value=self.cfg.camera)
@@ -204,12 +227,13 @@ class App:
     # -- actions -----------------------------------------------------------
     def _post(self, cmd):
         key = self.vision.pick_target()
-        if key:
+        if key and self.links[key].cad:         # the buttons are for the CAD programs only
             self.links[key].post(cmd)
 
     def collapse_all(self):
         for link in self.links.values():
-            link.post(Command(collapse=True))
+            if link.cad:
+                link.post(Command(collapse=True))
 
     def toggle_pause(self):
         self.vision.paused = not self.vision.paused
@@ -221,6 +245,8 @@ class App:
         self.cfg.invert_depth = bool(self.depth.get())
         self.cfg.inertia = bool(self.inertia.get())
         self.cfg.grab_parts = bool(self.grab_parts.get())
+        self.cfg.with_skydive = bool(self.with_skydive.get())
+        self.cfg.show_camera = bool(self.show_camera.get())
         self.sens_label.configure(text="%.1f×" % self.cfg.sensitivity)
         for link in self.links.values():
             link.axis = self.axis.get()
@@ -249,20 +275,25 @@ class App:
         if self._hotkey:
             self._hotkey = False
             self.toggle_pause()
-        s = self.vision.snapshot
+        s, active = self.vision.snapshot, self.links.get(self.vision.active)
+        names, signs = (NAMES, SIGNS) if active is None or active.cad else \
+            (DESKTOP_NAMES, DESKTOP_SIGNS)
         if self.vision.paused:
             name, color, note = "일시정지", DIM, "카메라가 꺼져 있습니다."
         else:
-            name, color = NAMES.get(s.mode, "대기"), COLORS.get(s.mode, DIM)
+            name, color = names.get(s.mode, "대기"), COLORS.get(s.mode, DIM)
             note = s.error or ("" if s.image is not None else "카메라를 시작합니다.")
-            if 0 < s.progress and s.sign:
-                name = "%s %d%%" % (SIGNS[s.sign], s.progress * 100)
+            if 0 < s.progress and s.sign in signs:
+                name = "%s %d%%" % (signs[s.sign], s.progress * 100)
                 color = SHAPE_COLORS[s.sign]
         self.mode_label.configure(text=name, fg=color)
         self.fps_label.configure(text="%.0f fps" % s.fps if s.image is not None else "")
         size = (self.width, self.width * 3 // 4)
         if s.image is not None and not note:
-            image = draw_hands(s.image.copy(), s.hands)
+            image = s.image.copy()
+            if not self.cfg.show_camera:
+                image[:] = rgb(PANEL)
+            image = draw_hands(image, s.hands)
             h, w = image.shape[:2]
             k = max(size[0] / w, size[1] / h)
             image = cv2.resize(image, (round(w * k), round(h * k)), interpolation=cv2.INTER_AREA)
@@ -272,8 +303,7 @@ class App:
             picture = Image.new("RGB", size, PANEL)
         self.photo = ImageTk.PhotoImage(picture)
         self.preview.configure(image=self.photo, text=note)
-        self.overlay.update(self.links.get("solidworks") if self.vision.active == "solidworks"
-                            and not self.vision.paused else None)
+        self.overlay.update(active if hasattr(active, "area") and not self.vision.paused else None)
         for key, (dot, text) in self.status.items():
             link = self.links[key]
             line = link.name_ko + (": 연결됨" if link.connected else "")

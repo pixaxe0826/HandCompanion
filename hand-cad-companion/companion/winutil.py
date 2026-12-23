@@ -3,13 +3,15 @@ import ctypes
 import os
 import sys
 import threading
+import time
 
 WINDOWS = sys.platform == "win32"
 PROGRAMS = {"blender.exe": "blender", "sldworks.exe": "solidworks"}
+ASSISTANTS = {"chatgpt.exe"}    # they work beside a program: the target stays the same
 
 
 def foreground_program():
-    """'blender', 'solidworks' or None, for the window that has the focus."""
+    """The program with the focus: 'blender', 'solidworks', 'desktop' (all others), or None."""
     if not WINDOWS:
         return None
     from ctypes import wintypes
@@ -18,6 +20,8 @@ def foreground_program():
     kernel.OpenProcess.restype = wintypes.HANDLE
     pid = wintypes.DWORD()
     user.GetWindowThreadProcessId(wintypes.HWND(user.GetForegroundWindow()), ctypes.byref(pid))
+    if pid.value in (0, os.getpid()):
+        return None
     handle = kernel.OpenProcess(0x1000, False, pid.value)   # QUERY_LIMITED_INFORMATION
     if not handle:
         return None
@@ -26,7 +30,8 @@ def foreground_program():
         if not kernel.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, buf,
                                                  ctypes.byref(size)):
             return None
-        return PROGRAMS.get(os.path.basename(buf.value).lower())
+        name = os.path.basename(buf.value).lower()
+        return None if name in ASSISTANTS else PROGRAMS.get(name, "desktop")
     finally:
         kernel.CloseHandle(wintypes.HANDLE(handle))
 
@@ -57,9 +62,61 @@ def let_clicks_through(hwnd):
     user.SetWindowLongW(handle, -20, ctypes.c_long(style | 0x80000 | 0x20 | 0x80 | 0x08000000))
 
 
+class _RealInput(threading.Thread):
+    """Time of the last input from a real mouse or keyboard.
+
+    Windows gives no device handle for input that a program sends, such as an agent or this
+    program. Only the header of each event is read, not the key.
+    """
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.last, self.works = -1e9, False
+
+    def run(self):
+        from ctypes import wintypes
+        user = ctypes.WinDLL("user32")
+
+        class Device(ctypes.Structure):
+            _fields_ = [("page", wintypes.USHORT), ("usage", wintypes.USHORT),
+                        ("flags", wintypes.DWORD), ("window", wintypes.HWND)]
+
+        class Header(ctypes.Structure):
+            _fields_ = [("type", wintypes.DWORD), ("size", wintypes.DWORD),
+                        ("device", wintypes.HANDLE), ("wparam", wintypes.WPARAM)]
+        user.CreateWindowExW.restype = wintypes.HWND
+        user.GetRawInputData.argtypes = [wintypes.HANDLE, wintypes.UINT, ctypes.c_void_p,
+                                         ctypes.c_void_p, wintypes.UINT]
+        window = wintypes.HWND(user.CreateWindowExW(
+            0, "STATIC", None, 0, 0, 0, 0, 0, wintypes.HWND(-3), None, None, None))
+        devices = (Device * 2)(*(Device(1, usage, 0x100, window) for usage in (2, 6)))
+        if not user.RegisterRawInputDevices(devices, 2, ctypes.sizeof(Device)):
+            return
+        self.works = True
+        msg, head = wintypes.MSG(), Header()
+        while user.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == 0x00FF:                       # WM_INPUT
+                size = wintypes.UINT(ctypes.sizeof(head))
+                n = user.GetRawInputData(msg.lParam, 0x10000005, ctypes.byref(head),
+                                         ctypes.byref(size), ctypes.sizeof(head))
+                if n == ctypes.sizeof(head) and head.device:
+                    self.last = time.monotonic()
+            user.DispatchMessageW(ctypes.byref(msg))
+
+
+_real_input = None
+
+
 def seconds_since_input() -> float:
+    """Seconds since the user moved the mouse or pressed a key."""
+    global _real_input
     if not WINDOWS:
         return 1e9
+    if _real_input is None:
+        _real_input = _RealInput()
+        _real_input.start()
+    if _real_input.works:
+        return time.monotonic() - _real_input.last
 
     class Info(ctypes.Structure):
         _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]

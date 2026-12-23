@@ -13,7 +13,7 @@ def config_path() -> Path:
 @dataclass
 class Config:
     camera: int = 0
-    target: str = "auto"            # auto | blender | solidworks
+    target: str = "auto"            # auto | desktop | blender | solidworks
     sensitivity: float = 1.0        # multiplies all motion
     move_gain: float = 1.4          # view heights for a hand move equal to the image height
     turn_gain: float = 1.5          # model angle / hand angle
@@ -23,6 +23,9 @@ class Config:
     explode_gain: float = 2.0       # explode factor for a distance change equal to the image height
     inertia: bool = True            # the model spins on after a throw
     grab_parts: bool = True         # a hold on a linked part moves the linkage, not the view
+    with_skydive: bool = True       # pointing moves only a mark; signs call and stop Skydive
+    skydive_hotkey: str = "ctrl+shift+space"    # the default of ChatGPT on Windows
+    show_camera: bool = False       # an agent that sees the screen would see the picture too
     input_block_s: float = 0.6      # no new gesture starts this soon after a key or mouse input
     blender_port: int = 47813
     # SOLIDWORKS direction signs. "check_solidworks.bat" sets them.
